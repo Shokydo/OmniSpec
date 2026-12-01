@@ -7043,8 +7043,14 @@
         </div>`;
     }).join("");
 
-    $("#tab-body").innerHTML = `
-      <div class="list-wrap">
+    const body = $("#tab-body");
+    // Capture immediately before replacement, not when the async request began:
+    // the user may have scrolled while loading. Never carry a different view's
+    // scroll into another instance or content category.
+    const previousList = $(".list-wrap[data-content-list]", body);
+    const previousTop = previousList && previousList.dataset.contentList === kind && previousList.dataset.contentInstance === meta.id ? previousList.scrollTop : 0;
+    body.innerHTML = `
+      <div class="list-wrap" data-content-list="${esc(kind)}" data-content-instance="${esc(meta.id)}">
         <div class="panel">
           <div class="panel-head content-panel-head">
             <strong>${cfg.title}</strong>
@@ -7067,6 +7073,8 @@
           ${updates.length ? `<div class="panel-foot muted" id="content-hint">Найдено обновлений: ${updates.length} — «Проверить обновления» покажет список</div>` : ""}
         </div>
       </div>`;
+    const nextList = $(".list-wrap[data-content-list]", body);
+    if (nextList) nextList.scrollTop = previousTop;
 
     $("#content-add").addEventListener("click", () => {
       cancelDownloadSearchTimer();
