@@ -93,17 +93,23 @@ impl Primary {
     where
         F: Fn(Vec<String>) + Send + 'static,
     {
+        // Поля разбираем явно: замыкание Rust 2021 захватывает только
+        // используемые поля, и молча выброшенная охрана освободила бы профиль
+        // сразу после возврата из `serve` — второй запуск снова стал бы окном.
+        let Self { _lock: guard, listener, token, endpoint_path } = self;
         std::thread::Builder::new()
             .name("omnispec-single-instance".into())
             .spawn(move || {
-                for stream in self.listener.incoming() {
+                // Блокировка живёт ровно столько, сколько слушает этот поток.
+                let _guard = guard;
+                for stream in listener.incoming() {
                     let Ok(stream) = stream else { continue };
-                    if let Some(files) = receive(stream, &self.token) {
+                    if let Some(files) = receive(stream, &token) {
                         handler(files);
                     }
                 }
                 // Файл адреса больше не нужен: блокировка уже освобождена.
-                let _ = std::fs::remove_file(&self.endpoint_path);
+                let _ = std::fs::remove_file(&endpoint_path);
             })?;
         Ok(())
     }
@@ -296,6 +302,18 @@ mod tests {
         assert!(Primary::claim(&root).unwrap().is_none(), "second claim must be refused");
         drop(primary);
         assert!(Primary::claim(&root).unwrap().is_some(), "released profile must be claimable");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn serving_keeps_the_profile_lock() {
+        let root = temp_root("serving");
+        let primary = Primary::claim(&root).unwrap().expect("first claim must win");
+        primary.serve(|_| {}).unwrap();
+        assert!(
+            Primary::claim(&root).unwrap().is_none(),
+            "the serving copy must keep holding the profile lock"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
