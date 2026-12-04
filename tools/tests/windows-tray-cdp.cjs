@@ -19,21 +19,16 @@ function restore(handle){execFileSync('powershell.exe',['-NoProfile','-NonIntera
  restore(hwnd);await waitFor(async()=>!(await current()),'restore after minimize');
  await page.locator('[data-win="close"]').click();await waitFor(async()=>!(await visible()),'close hides to tray');assert.equal(child.exitCode,null,'process must remain alive');
  await page.waitForFunction(()=>window.omnispecDebug.state.quiet===true);
- restore(hwnd);await waitFor(visible,'restore hidden window');
-
  // Повторный запуск не открывает второе окно и второй значок в трее: он
  // показывает уже работающий лаунчер и завершается сам.
  const relaunch=extra=>new Promise(resolve=>{const second=spawn(launcher,extra,{stdio:'ignore',env:{...process.env,OMNISPEC_HOME:data,WEBVIEW2_USER_DATA_FOLDER:path.join(root,'webview')}});second.on('error',()=>resolve(-1));second.on('exit',code=>resolve(code));});
- await page.locator('[data-win="close"]').click();await waitFor(async()=>!(await visible()),'close hides to tray before relaunch');
- assert.equal(await relaunch([]),0,'second launch must hand off and exit cleanly');
- assert.equal(child.exitCode,null,'first launcher must stay alive after a second launch');
- await waitFor(visible,'second launch shows the running launcher');
- await page.waitForFunction(()=>window.omnispecDebug.state.quiet===false);
+ assert.equal(await relaunch([]),0,'second launch must hand off and exit cleanly');assert.equal(child.exitCode,null,'first launcher must stay alive after a second launch');
+ await waitFor(visible,'second launch shows the hidden launcher');await page.waitForFunction(()=>window.omnispecDebug.state.quiet===false);
  // Файл из повторного запуска доходит до уже открытого окна.
  const pack=path.join(root,'forwarded.mrpack');fs.writeFileSync(pack,'{"formatVersion":1}');
- assert.equal(await relaunch([pack]),0,'second launch with a pack must hand off and exit cleanly');
+ assert.equal(await relaunch([pack]),0,'second launch with a pack must hand off and exit cleanly');assert.equal(child.exitCode,null,'first launcher must stay alive after a pack launch');
  await page.waitForFunction(expected=>window.omnispecDebug?.state?.forwardedFile===expected,pack,{timeout:30000});
- assert.equal(child.exitCode,null,'first launcher must stay alive after a pack launch');
+ restore(hwnd);await waitFor(visible,'restore hidden window');
  await page.evaluate(async()=>{const api=window.__TAURI__.core;const settings=await api.invoke('get_settings');settings.minimize_to_tray=false;await api.invoke('save_settings',{settings});});
  await page.waitForFunction(()=>window.__TAURI__.core.invoke('get_settings').then(s=>s.minimize_to_tray===false));
  await page.evaluate(()=>window.__TAURI__.core.invoke('window_action',{action:'close'})).catch(()=>{});

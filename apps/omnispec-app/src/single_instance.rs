@@ -158,17 +158,15 @@ fn wait_for_lock(root: &Path) -> Option<std::io::Result<Primary>> {
 fn forward(root: &Path, files: Vec<String>) -> std::io::Result<()> {
     let endpoint_path = root.join(ENDPOINT_FILE);
     let deadline = Instant::now() + FORWARD_TIMEOUT;
-    let mut last = std::io::Error::new(
-        std::io::ErrorKind::NotConnected,
-        "запущенный OmniSpec ещё не принимает запросы",
-    );
     loop {
-        match forward_once(&endpoint_path, &files) {
+        // Первая копия публикует адрес раньше, чем начинает слушать, поэтому
+        // ошибку подключения повторяем до истечения срока.
+        let error = match forward_once(&endpoint_path, &files) {
             Ok(()) => return Ok(()),
-            Err(error) => last = error,
-        }
+            Err(error) => error,
+        };
         if Instant::now() >= deadline {
-            return Err(last);
+            return Err(error);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
