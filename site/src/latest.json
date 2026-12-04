@@ -1,17 +1,17 @@
 {
- "version": "0.63.3",
- "published_at": "2026-12-01",
+ "version": "0.63.4",
+ "published_at": "2026-12-04",
  "downloads": 990,
  "setup": {
   "name": "OmniSpec-Setup.exe",
-  "size": 18088960
+  "size": 18102784
  },
  "portable": {
   "name": "OmniSpec.exe",
-  "size": 14238720
+  "size": 14252544
  },
  "linux": {
   "name": "OmniSpec",
-  "size": 16631032
+  "size": 16647032
  }
 }
