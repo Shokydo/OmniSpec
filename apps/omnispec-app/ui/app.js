@@ -15372,6 +15372,14 @@
           window.omnispecDialogs?.confirm({title:"Ошибка восстановления", text:String(event.payload?.error || "Не удалось сохранить настройки"), ok:"Понятно"});
         }
       });
+      // Повторный запуск (ярлык, «Пуск», двойной щелчок по .mrpack) не открывает
+      // второе окно и второй значок в трее: файл приходит уже открытому окну.
+      await TAURI.event.listen("startup-file", (event) => {
+        const path = event?.payload?.path;
+        if (!path) return;
+        state.forwardedFile = String(path);
+        installMrpackPath(String(path));
+      });
     }
     if (!IS_APP) {
       // демо-режим: показываем «живой» лог

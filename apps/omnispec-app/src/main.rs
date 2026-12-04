@@ -52,6 +52,8 @@ mod sounds;
 mod video_stream;
 /// Восстановление только своих живых процессов после перезапуска.
 mod game_sessions;
+/// Один лаунчер на профиль: повторный запуск передаёт файл уже открытому окну.
+mod single_instance;
 /// Проверенные ответы профиля Minecraft и ограниченная загрузка текстур.
 mod profile_service;
 /// Серверные ядра, импорт, бэкапы, аддоны и диагностика локальных процессов.
@@ -210,6 +212,8 @@ struct AppState {
     paths: Paths,
     /// Путь, с которым лаунчер запустили (`.mrpack` двойным щелчком или drag&drop в ярлык).
     startup_file: Option<String>,
+    /// Файл, переданный повторным запуском уже работающему лаунчеру.
+    forwarded_file: StdMutex<Option<String>>,
     accounts: Mutex<AccountStore>,
     /// Повторить сохранение нового refresh-токена, если диск временно недоступен.
     accounts_dirty: AtomicBool,
@@ -4189,9 +4193,16 @@ fn import_mod_file_to(target_dir: &Path, source: &Path) -> Result<String, String
 }
 
 /// Файл, с которым лаунчер запустили (например, `.mrpack` двойным щелчком).
+/// Повторный запуск мог передать файл позже, чем окно загрузилось: тогда он
+/// забирается здесь, а не только событием `startup-file`.
 #[tauri::command]
 fn startup_file(state: State<'_, AppState>) -> Option<String> {
-    state.startup_file.clone()
+    let forwarded = state
+        .forwarded_file
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    forwarded.or_else(|| state.startup_file.clone())
 }
 
 /// Простейший base64 — чтобы не тянуть отдельный крейт ради иконок.
@@ -4575,6 +4586,23 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Повторный запуск: показываем уже открытое окно и передаём файл в интерфейс.
+/// Своего значка в трее у второго процесса нет — он даже не доходит до Tauri.
+fn forward_launch(app: &AppHandle, files: Vec<String>) {
+    let file = files
+        .into_iter()
+        .find(|path| Path::new(path).is_file());
+    if let Some(path) = file.as_deref() {
+        if let Some(state) = app.try_state::<AppState>() {
+            // Резерв на случай, если окно загрузится позже события.
+            *state.forwarded_file.lock().unwrap_or_else(|error| error.into_inner()) =
+                Some(path.to_string());
+        }
+    }
+    show_main_window(app);
+    let _ = app.emit("startup-file", json!({ "path": file }));
+}
+
 fn set_tray_visible(app: &AppHandle, visible: bool) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         if let Err(error) = tray.set_visible(visible) {
@@ -4719,6 +4747,29 @@ fn main() {
     if let Err(error) = paths.ensure() {
         eprintln!("[omnispec] не удалось создать папки: {error}");
     }
+
+    // имя не `startup_file`: иначе локальная переменная перекрывает команду в generate_handler!
+    let startup_path = std::env::args()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-') && std::path::Path::new(arg).exists());
+
+    // Один лаунчер на профиль данных: трей всегда включён, поэтому каждый
+    // новый процесс добавлял в область уведомлений свой значок. Второй запуск
+    // передаёт файл `.mrpack` уже открытому окну и завершается. Перезапуск
+    // после обновления приходит с `OMNISPEC_HANDOFF` и ждёт выхода старой копии.
+    let handoff = std::env::var_os(update::HANDOFF_ENV).is_some();
+    let files: Vec<String> = startup_path.iter().cloned().collect();
+    let instance = match single_instance::claim(&paths.root, files, handoff) {
+        Ok(single_instance::Outcome::Primary(primary)) => Some(primary),
+        Ok(single_instance::Outcome::HandedOff) => std::process::exit(0),
+        Err(error) => {
+            // Без блокировки профиля лаунчер всё равно должен запуститься.
+            eprintln!("[omnispec] защита от второго запуска недоступна: {error}");
+            None
+        }
+    };
+    let instance_slot = StdMutex::new(instance);
+
     let settings = Settings::load(&paths).unwrap_or_default();
     let initial_launcher_icon = settings.launcher_icon;
     let initial_minimize_to_tray = settings.minimize_to_tray;
@@ -4726,10 +4777,6 @@ fn main() {
     update::cleanup(&paths, None);
     let http = Http::with_proxy(settings.proxy.as_deref());
 
-    // имя не `startup_file`: иначе локальная переменная перекрывает команду в generate_handler!
-    let startup_path = std::env::args()
-        .skip(1)
-        .find(|arg| !arg.starts_with('-') && std::path::Path::new(arg).exists());
     // Discord Rich Presence: воркер в фоне, молча ждёт Client ID в настройках.
     let presence = presence::Presence::new()
         .with_log_path(paths.root.join("discord-rpc.log"));
@@ -4770,6 +4817,7 @@ fn main() {
         modrinth: Modrinth::new(http.clone()),
         curseforge: CurseForge::new(http.clone()),
         startup_file: startup_path,
+        forwarded_file: StdMutex::new(None),
         accounts: Mutex::new(AccountStore::load(&paths)),
         accounts_dirty: AtomicBool::new(false),
         paths,
@@ -4805,6 +4853,22 @@ fn main() {
             }
         })
         .setup(move |app| {
+            // Повторные запуски больше не создают второй значок в трее: они
+            // показывают это окно и передают ему файл `.mrpack`.
+            if let Some(primary) = instance_slot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+            {
+                let handle = app.handle().clone();
+                if let Err(error) = primary.serve(move |files| {
+                    let target = handle.clone();
+                    let app_handle = handle.clone();
+                    let _ = target.run_on_main_thread(move || forward_launch(&app_handle, files));
+                }) {
+                    eprintln!("[omnispec] повторный запуск не будет обработан: {error}");
+                }
+            }
             if let Err(error) = setup_tray(app.handle(), initial_minimize_to_tray) {
                 // Без системного tray backend сворачиваем обычным способом,
                 // не ломая запуск лаунчера и не скрывая окно без пути возврата.
