@@ -22,6 +22,11 @@ pub const GITHUB_API: &str = "https://api.github.com";
 /// Аргумент командной строки, с которым запускается процесс-помощник обновления.
 pub const HELPER_FLAG: &str = "--apply-update";
 
+/// Окружение перезапуска после обновления. Новая копия лаунчера стартует ещё
+/// до выхода старой, поэтому она не передаёт запуск, а ждёт освобождения
+/// профиля данных: иначе в трее остался бы только завершающийся процесс.
+pub const HANDOFF_ENV: &str = "OMNISPEC_HANDOFF";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdateConfig {
     /// Владелец репозитория.
@@ -523,6 +528,7 @@ pub fn spawn_helper(new_binary: &Path, current_exe: &Path) -> Result<()> {
         .arg(HELPER_FLAG)
         .arg(new_binary)
         .arg(current_exe)
+        .env(HANDOFF_ENV, "1")
         .current_dir(dir);
 
     #[cfg(windows)]
@@ -572,6 +578,7 @@ pub fn run_helper(new_binary: &Path, target: &Path) -> i32 {
     }
 
     match std::process::Command::new(target)
+        .env(HANDOFF_ENV, "1")
         .current_dir(target.parent().unwrap_or_else(|| Path::new(".")))
         .spawn()
     {
@@ -593,6 +600,7 @@ pub fn apply_now(new_binary: &Path, current_exe: &Path) -> Result<()> {
         let _ = std::fs::set_permissions(current_exe, std::fs::Permissions::from_mode(0o755));
     }
     std::process::Command::new(current_exe)
+        .env(HANDOFF_ENV, "1")
         .current_dir(
             current_exe
                 .parent()
